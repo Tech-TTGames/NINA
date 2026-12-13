@@ -284,6 +284,47 @@ class Core(commands.Cog, name="SimCore"):
         self.lock = False
 
     @app_commands.command(
+        name="fastforward",
+        description="Fast-forwards the simulation, to a specified cycle.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_messages=True)
+    @checks.sim_ready_check()
+    @app_commands.describe(
+        cycle="The cycle to fast-forward to.",
+    )
+    async def fastforward(self, ctx: discord.Interaction, cycle: int) -> None:
+        """Fast-forwards the simulation to a specified cycle.
+        
+        This command fast-forwards the simulation to a specified cycle.
+        This means cycles will be computed, but no output or images will be generated.
+        
+        Args:
+            ctx: The interaction context.
+            cycle: The cycle to fast-forward to.
+        """
+        if self.lock:
+            raise exceptions.UsageError("Bot simulation lock active.")
+        sim = self._bt.sim
+        if cycle <= sim.cycle:
+            raise exceptions.UsageError("Cannot fast forward to a cycle that has already been computed.")
+        await ctx.response.defer(thinking=True)
+        self.lock = True
+        t = self.t
+        logger.info("Fast forwarding simulation to cycle %i.", cycle)
+        try:
+            while 0 <= sim.cycle < cycle:
+                await sim.computecycle()
+        finally:
+            self.lock = False
+
+        if sim.cycle == -1:
+            winners = ", ".join(tr.name for tr in sim.alive) or "None (Wipeout)"
+            await ctx.followup.send(t(f"Fast forward stopped: simulation complete. Winners: {winners}"))
+        else:
+            await ctx.followup.send(t(f"Fast forward complete. Now at Cycle {sim.cycle} ({len(sim.alive)} alive)."))
+
+    @app_commands.command(
         name="tributestatus",
         description="Displays the status of a tribute.",
     )

@@ -19,7 +19,7 @@ import pathlib
 import colorama
 import discord
 
-VERSION = "v0.1.1"
+VERSION = "v0.1.2"
 """The current version of the bot as a string.
 
 FORMAT:

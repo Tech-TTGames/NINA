@@ -241,6 +241,7 @@ class Simulation:
     alive: list["Tribute"]
     dead: list["Tribute"]
     cycle_deaths: list["Tribute"]
+    rng: random.Random
 
     def __init__(
         self,
@@ -297,31 +298,24 @@ class Simulation:
         if interaction:
             await interaction.followup.send(t(f"Beginning simulation `{self.name}` ready up procedure."))
         if not seed:
-            seed = os.urandom(16)
-            self.seed = int.from_bytes(seed)
+            self.seed = int.from_bytes(os.urandom(16))
+        elif seed.isnumeric():
+            self.seed = int(seed)
         else:
-            if seed.isnumeric():
-                self.seed = int(seed)
-                try:
-                    seed = int(seed).to_bytes(16)
-                except ArithmeticError:
-                    seed = str(seed)
-                    self.seed = seed
-            else:
-                self.seed = seed
-        random.seed(seed)
+            self.seed = seed
+        self.rng = random.Random(self.seed)
         if districtrand:
             logger.info("Randomizing district members.")
             if interaction:
                 await interaction.followup.send(t("Randomizing district members."))
-            random.shuffle(self.cast)
+            self.rng.shuffle(self.cast)
         if recolor:
             logger.info("Recoloring districts.")
             if interaction:
                 await interaction.followup.send(t("Recoloring districts."))
             max_hue = 360
             increment = max_hue // len(self.districts)
-            offset = random.randint(0, increment)
+            offset = self.rng.randint(0, increment)
             for i, district in enumerate(self.districts):
                 rgb = [int(x * 255) for x in colorsys.hsv_to_rgb((i * increment + offset) / 360, 1.0, 1.0)]
                 color = f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
@@ -367,7 +361,7 @@ class Simulation:
             if cycle.weight < 0 and night and cycle.max_use != 0:
                 randomevents.append(cycle)
         if randomevents and not resolved_cycle:
-            resolved_cycle = random.choices(randomevents, weights=[abs(cycle.weight) for cycle in randomevents])[0]
+            resolved_cycle = self.rng.choices(randomevents, weights=[abs(cycle.weight) for cycle in randomevents])[0]
         return resolved_cycle
 
     async def computecycle(self, interaction: discord.Interaction | None = None) -> None:
@@ -399,7 +393,7 @@ class Simulation:
             logger.info(cycle.text)
         logger.info("Computing events.")
         active_tributes = self.alive.copy()
-        cycle_events = cycle.events
+        cycle_events = cycle.events.copy()
         event_no = 0
         for item in self.items:
             if cycle in item.cycles:
@@ -408,7 +402,7 @@ class Simulation:
         while active_tributes:
             possible_events = []
             wg = [tribute.effectivepower() for tribute in active_tributes]
-            tribute: "Tribute" = random.choices(active_tributes, weights=wg)[0]
+            tribute: "Tribute" = self.rng.choices(active_tributes, weights=wg)[0]
             itemwise = []
             for item in tribute.items.keys():
                 for ievent in item.events:
@@ -425,7 +419,7 @@ class Simulation:
             if not possible_events:
                 logger.warning("Could not find event for tribute '%s'.", tribute.name)
                 continue
-            event = random.choices(possible_events, weights=[event.weight for event in possible_events])[0]
+            event = self.rng.choices(possible_events, weights=[event.weight for event in possible_events])[0]
             logger.debug("Resolving event '%s'.", event.text.template)
             tributes_involved = await event.affiliationresolution(tribute, active_tributes, self)
             if not tributes_involved:
@@ -665,6 +659,10 @@ class Tribute:
     def __str__(self):
         """Text representation of the tribute."""
         return f"Project: NINA Tribute: {self.name}"
+
+    def __hash__(self):
+        """Assume full data consistency and use trimmed hash_ident as the hash."""
+        return int(self.hash_ident[:15], 16)
 
     def effectivepower(self) -> int:
         """Resolve the effective power of the tribute.
@@ -1123,7 +1121,7 @@ class Event:
         # Relationship requirements are a tad too complicated, so we handle them during event resolution.
         return True
 
-    async def affiliationresolution(self, tribute: Tribute, active: list[Tribute],
+    def affiliationresolution(self, tribute: Tribute, active: list[Tribute],
                                     simstate: Simulation) -> list[Tribute]:
         """Resolve the affiliation requirements for the event.
 
@@ -1162,7 +1160,7 @@ class Event:
                     return []
                 mpower = max([tribute.effectivepower() for tribute in positional_active]) + 1
                 wg = [mpower - tribute.effectivepower() for tribute in positional_active]
-                fit = random.choices(positional_active, weights=wg)[0]
+                fit = simstate.rng.choices(positional_active, weights=wg)[0]
                 if self.check_requirements(fit, pos):
                     tributes.append(fit)
                     active_copy.remove(fit)
@@ -1182,22 +1180,25 @@ class Event:
         # self.check_requirements(tribute, placement) to check the other requirements.
         # To be considered a tribute has to be in activep, se we can consider that all the possible tributes are there.
 
+        def _filter_rel(pool: set[Tribute], trib: Tribute, rel: str) -> set[Tribute]:
+            match rel:
+                case "enemies":
+                    return pool & trib.enemies
+                case "notallies":
+                    return pool - trib.allies
+                case "neutral":
+                    return pool - (trib.enemies | trib.allies)
+                case "notenemies":
+                    return pool - trib.enemies
+                case "allies":
+                    return pool & trib.allies
+                case _:
+                    return pool.copy()
+
         possible_resolutions: list[set[Tribute]] = [set() for _ in range(len(self.tribute_changes))]
         possible_resolutions[0].add(tribute)
         for tribute_pos in range(2, len(self.tribute_requirements) + 1):
-            match relationship_reqs[0].get(str(tribute_pos), "any"):
-                case "enemies":
-                    possible_resolutions[tribute_pos - 1] = activep.intersection(tribute.enemies)
-                case "notallies":
-                    possible_resolutions[tribute_pos - 1] = activep.difference(tribute.allies)
-                case "neutral":
-                    possible_resolutions[tribute_pos - 1] = activep.difference(tribute.enemies.union(tribute.allies))
-                case "notenemies":
-                    possible_resolutions[tribute_pos - 1] = activep.difference(tribute.enemies)
-                case "allies":
-                    possible_resolutions[tribute_pos - 1] = activep.intersection(tribute.allies)
-                case _:
-                    possible_resolutions[tribute_pos - 1] = activep.copy()
+            possible_resolutions[tribute_pos - 1] = _filter_rel(activep, tribute, relationship_reqs[0].get(str(tribute_pos), "any"))
             # Remove tributes that don't meet the requirements.
         for i in range(len(possible_resolutions)):
             possible_resolutions[i] = {
@@ -1207,7 +1208,7 @@ class Event:
                 logger.debug("Could not resolve tributes for event %s.", self.text.template)
                 return []
 
-        async def sub_resolve(
+        def _sub_resolve(
             sub_pos: int,
             possibilities: list[set[Tribute]],
             trail: list[Tribute],
@@ -1228,35 +1229,15 @@ class Event:
                 listed_possibilities.append(possibility)
             while listed_possibilities:
                 g_breaker = False
-                sub_idx = random.choices(range(len(listed_possibilities)), weights=sub_wg)[0]
+                sub_idx = simstate.rng.choices(range(len(listed_possibilities)), weights=sub_wg)[0]
                 sub_choice = listed_possibilities[sub_idx]
                 # First, we check if the choice's requirements for previous tributes are met,
                 # i.e., if the choice has a relationship requirement regarding the previous tribute.
                 for j in range(sub_pos):
-                    relationship = relationship_reqs[j].get(str(sub_pos + 1), "any")
-                    match relationship:
-                        case "enemies":
-                            if trail[j] not in sub_choice.enemies:
-                                g_breaker = True
-                                break
-                        case "notallies":
-                            if trail[j] in sub_choice.allies:
-                                g_breaker = True
-                                break
-                        case "neutral":
-                            if trail[j] in sub_choice.enemies.union(sub_choice.allies):
-                                g_breaker = True
-                                break
-                        case "notenemies":
-                            if trail[j] in sub_choice.enemies:
-                                g_breaker = True
-                                break
-                        case "allies":
-                            if trail[j] not in sub_choice.allies:
-                                g_breaker = True
-                                break
-                        case _:
-                            continue
+                    rel = relationship_reqs[sub_pos].get(str(j + 1), "any")
+                    if rel != "any" and not sub_choice.relationshipchck(trail[j], rel):
+                        g_breaker = True
+                        break
                 if g_breaker or sub_choice in trail:
                     # If the choice's requirements for previous tributes are not met, we remove it from the pool.
                     sub_wg.pop(sub_idx)
@@ -1271,21 +1252,7 @@ class Event:
                 sub_possibilities = possibilities.copy()
                 sub_possibilities[sub_pos] = {sub_choice}
                 for j in range(sub_pos + 1, len(possibilities)):
-                    match relationship_reqs[sub_pos].get(str(j + 1), "any"):
-                        case "enemies":
-                            sub_possibilities[j] = sub_possibilities[j].intersection(sub_choice.enemies)
-                        case "notallies":
-                            sub_possibilities[j] = sub_possibilities[j].difference(sub_choice.allies)
-                        case "neutral":
-                            sub_possibilities[j] = sub_possibilities[j].difference(
-                                sub_choice.enemies.union(sub_choice.allies))
-
-                        case "notenemies":
-                            sub_possibilities[j] = sub_possibilities[j].difference(sub_choice.enemies)
-                        case "allies":
-                            sub_possibilities[j] = sub_possibilities[j].intersection(sub_choice.allies)
-                        case _:
-                            continue
+                    sub_possibilities[j] = _filter_rel(sub_possibilities[j], sub_choice, relationship_reqs[sub_pos].get(str(j + 1), "any"))
                     if sub_choice in sub_possibilities[j]:
                         sub_possibilities[j].remove(sub_choice)
                     if not sub_possibilities[j]:
@@ -1298,7 +1265,7 @@ class Event:
                     continue
                 # If the intersection is not empty, we add the choice to the trail and continue resolving.
                 trail.append(sub_choice)
-                result = await sub_resolve(sub_pos + 1, sub_possibilities, trail)
+                result = _sub_resolve(sub_pos + 1, sub_possibilities, trail)
                 if result:
                     return result
                 trail.pop()
@@ -1306,13 +1273,13 @@ class Event:
                 listed_possibilities.pop(sub_idx)
             return None
 
-        resolved_tributes = await sub_resolve(1, possible_resolutions, [tribute])
+        resolved_tributes = _sub_resolve(1, possible_resolutions, [tribute])
         if resolved_tributes is None:
             logger.debug("Could not resolve tributes for event %s.", self.text.template)
             return []
         return resolved_tributes
 
-    async def resolve(self, tributes: list[Tribute], simstate: Simulation) -> str:
+    def resolve(self, tributes: list[Tribute], simstate: Simulation) -> str:
         """Resolve the event for the given tributes.
 
         Resolves the tribute changes and returns the resolution text.
@@ -1328,8 +1295,8 @@ class Event:
         t = simstate.t
         # Priority processing loop
         for tribute_id, changes in enumerate(self.tribute_changes):
+            affected = tributes[tribute_id]
             for change, value in changes.items():
-                affected = tributes[tribute_id]
                 match change:
                     case "iteml":
                         val = value
@@ -1340,24 +1307,19 @@ class Event:
                             item_loses[affected] = [self.item]
                             continue
                         while affected.items and val > 0:
-                            item = random.choice(list(affected.items.keys()))
+                            item = simstate.rng.choice(list(affected.items.keys()))
                             itempool.append((item, affected.items.pop(item)))
-                            if affected in item_loses:
-                                item_loses[affected].append(item)
-                            else:
-                                item_loses[affected] = [item]
+                            item_loses.setdefault(affected, []).append(item)
                             val -= 1
-                        continue
                     case _:
                         continue
         # Normal processing loop
         for tribute_id, changes in enumerate(self.tribute_changes):
+            affected = tributes[tribute_id]
             for change, value in changes.items():
-                affected = tributes[tribute_id]
                 match change:
                     case "power":
                         affected.power += value
-                        continue
                     case "powern":
                         np = affected.power + value
                         if value > 0:
@@ -1366,7 +1328,6 @@ class Event:
                         elif value < 0:
                             # If the power is negative, we want to subtract it with a floor of BASE_POWER.
                             affected.power = max(np, BASE_POWER)
-                        continue
                     case "status":
                         affected.status = value
                         if value:
@@ -1376,7 +1337,6 @@ class Event:
                         else:
                             simstate.alive.append(affected)
                             simstate.dead.remove(affected)
-                        continue
                     case "itemu":
                         if not self.item:
                             raise ValueError("Event has event item changes but is not attached to an item.")
@@ -1386,7 +1346,6 @@ class Event:
                             destruction = self.item.textl.safe_substitute(**affected.placeholders())
                             resolutuion_strings.append(t(destruction))
                             affected.log.append(t(destruction))
-                        continue
                     case "itemg":
                         if value == 0:
                             if not self.item:
@@ -1395,7 +1354,7 @@ class Event:
                             item_gains[affected] = [self.item]
                         else:
                             items = []
-                            random.shuffle(itempool)
+                            simstate.rng.shuffle(itempool)
                             while value > 0 and itempool:
                                 items.append(itempool.pop(0))
                                 value -= 1
@@ -1404,14 +1363,9 @@ class Event:
                                 affected.items[item] += count
                             else:
                                 affected.items[item] = count
-                            if affected in item_gains:
-                                item_gains[affected].append(item)
-                            else:
-                                item_gains[affected] = [item]
-                        continue
+                            item_gains.setdefault(affected, []).append(item)
                     case "kills":
                         affected.kills += value
-                        continue
                     case "allies":
                         affected.handle_relationships(value, tributes, "allies")
                     case "enemies":
@@ -1454,7 +1408,7 @@ class Event:
         tribute_images = await asyncio.gather(
             *[tribute.get_image(["alive", "dead"][tribute.status]) for tribute in tributes])
         tribute_images = [Image.open(im) for im in tribute_images]
-        text = await self.resolve(tributes, simstate)
+        text = self.resolve(tributes, simstate)
         draw_max_text(base_image, text, (base_image.width, 128), "md", (base_image.width // 2, 640))
         animation = []
         for i, tribute_image in enumerate(tribute_images):
