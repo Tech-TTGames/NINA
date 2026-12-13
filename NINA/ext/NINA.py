@@ -664,6 +664,12 @@ class Tribute:
         """Assume full data consistency and use trimmed hash_ident as the hash."""
         return int(self.hash_ident[:15], 16)
 
+    def __eq__(self, value: object, /) -> bool:
+        """Assume full data consistency and use hash_ident as the equality check."""
+        if not isinstance(value, Tribute):
+            return NotImplemented
+        return self.hash_ident == value.hash_ident
+
     def effectivepower(self) -> int:
         """Resolve the effective power of the tribute.
 
