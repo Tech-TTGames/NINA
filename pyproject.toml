@@ -33,7 +33,7 @@ brentutils = [
     "tomli-w>=1.2.0,<2",
     "beautifulsoup4>=4.14.2,<5",
     "selenium>=4.43.0,<5",
-    "lxml>=6.1.0,<7",
+    "lxml>=6.2.1,<7",
 ]
 
 [project.urls]
