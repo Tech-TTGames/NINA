@@ -421,7 +421,7 @@ class Simulation:
                 continue
             event = self.rng.choices(possible_events, weights=[event.weight for event in possible_events])[0]
             logger.debug("Resolving event '%s'.", event.text.template)
-            tributes_involved = await event.affiliationresolution(tribute, active_tributes, self)
+            tributes_involved = event.affiliationresolution(tribute, active_tributes, self)
             if not tributes_involved:
                 continue  # Already logged in affiliationresolution
             event_no += 1
