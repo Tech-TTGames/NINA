@@ -439,7 +439,7 @@ class Simulation:
                 embed.set_image(url=f"attachment://{attach.filename}")
                 await interaction.followup.send(embed=embed, file=attach)
             else:
-                resolution_text = await event.resolve(tributes_involved, self)
+                resolution_text = event.resolve(tributes_involved, self)
             for tribute in tributes_involved:
                 if tribute in active_tributes:
                     active_tributes.remove(tribute)
